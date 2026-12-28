@@ -210,3 +210,54 @@ public machine visibility_names()
     bindings[0].name = 15;
     check(!|behavior|::bind(@rows[..], @bindings[..], @mutable states[..]));
 }
+
+public machine visibility_sets()
+    satisfies Tests::run
+    crashes? Trap
+{
+    let edges: [|world|::Edge; 0] = [];
+    mutable bindings: [|behavior|::Visibility; 3] = [
+        |behavior|::Visibility { name: 4, state: 1 },
+        |behavior|::Visibility { name: 4, state: 3 },
+        |behavior|::Visibility { name: 9, state: 2 }
+    ];
+    let expected: [u8; 11] = [2, 3, 1, 0, 3, 4, 1, 4, 3, 9, 2];
+    mutable bytes: [u8; 11];
+    check(|behavior|::encode(3, 1, @edges[..], @bindings[..], @mutable bytes[..]) == 11 && |slices|::bytes_equal(@bytes[..], @expected[..]));
+    mutable read: [|world|::Edge; 0];
+    mutable targets: [|behavior|::Visibility; 3];
+    check(|behavior|::decode(@bytes[..], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Ready);
+    mutable rows: [|world|::Object; 3];
+    rows[0] = |world|::Object {
+        name: 9,
+        parent: 0,
+        bounds: |world|::Bounds { x: 1, y: 1, width: 10, height: 10 },
+        visible: true,
+        screen: true,
+        content: |world|::Content::Sprite { asset: 1 }
+    };
+    rows[1] = rows[0];
+    rows[1].name = 4;
+    rows[2] = rows[0];
+    rows[2].name = 6;
+    mutable sets: [|behavior|::StateSet; 3];
+    check(|behavior|::bind_sets(@rows[..], @targets[..], @mutable sets[..]));
+    check(|behavior|::active(sets[1], @targets[..], 1) && !|behavior|::active(sets[1], @targets[..], 2) && |behavior|::active(sets[1], @targets[..], 3));
+    check(!|behavior|::active(sets[0], @targets[..], 1) && |behavior|::active(sets[0], @targets[..], 2) && |behavior|::active(sets[2], @targets[..], 3));
+    check(!|behavior|::active(sets[0], @targets[0..2], 2));
+    mutable old: [u32; 3];
+    check(!|behavior|::bind(@rows[..], @targets[..], @mutable old[..]));
+    bytes[0] = 1;
+    check(|behavior|::decode(@bytes[..], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    bytes[0] = 2;
+    bytes[7] = 5;
+    check(|behavior|::decode(@bytes[..], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    bindings[1].state = 1;
+    check(|behavior|::encode(3, 1, @edges[..], @bindings[..], @mutable bytes[..]) == 0 && !|behavior|::bind_sets(@rows[..], @bindings[..], @mutable sets[..]));
+    bindings[0].state = 2;
+    check(|behavior|::encode(3, 1, @edges[..], @bindings[..], @mutable bytes[..]) == 0);
+    bindings[0].state = 1;
+    bindings[1].state = 3;
+    rows[1].content = |world|::Content::Camera { pixels_per_unit: 96 };
+    check(!|behavior|::bind_sets(@rows[..], @bindings[..], @mutable sets[..]));
+}
