@@ -1,0 +1,8 @@
+use tests.omg;
+
+machine build(
+    builder: @mutable BuildPlan
+) {
+    builder.product = BuildProduct::Package { name: "experience_schema" };
+    _ = builder.tests.group::<|tests|::Tests::run>();
+}

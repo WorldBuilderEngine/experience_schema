@@ -1,67 +1,20 @@
-# experience_schema
+# WorldBuilder experience schema
 
-Shared `ExperienceSchema` contracts for WorldBuilder clients and backend services.
+This Omega package defines the offline object table shared with [experience templates](https://github.com/WorldBuilderEngine/experience_template_library). The host owns storage and interns names, actions, assets and strings. No network or allocator is required.
 
-## Scope
+Run the five comparison tests with `omega build --compare-tests build.omg`. The package name is `experience_schema`.
 
-- Defines serializable schema primitives consumed by engine and service crates.
-- Provides a single package source-of-truth for cross-repository schema reuse.
+* [world.omg](world.omg) defines objects, one-based parent and boot slots, and deterministic event edges. Parents precede children and share their coordinate space. Nonzero names are unique per table. World coordinates are thousandths of a unit with positive Y up. Screen rectangles start at the upper left in logical pixels, with positive Y down.
+* [properties.omg](properties.omg) assigns contiguous zero-based field slots. Tags 0–16 keep their compiled layout meanings. Scalar words hold raw bits, including narrow signed values. Collections reference externally owned spans. Callers must check pool bounds before reading them.
+* [assets.omg](assets.omg) trims ASCII whitespace from optional `bundle:path` references and maps interned identifiers to bounded byte ranges. Paths are names only. Hosts must enforce filesystem policy independently.
+* [scene.omg](scene.omg) encodes a single object table. Use the returned byte count, or discard the destination on zero. Decode into scratch and publish only the prefix reported by `Decoded::Ready`.
 
-## Boundary Layout
+## Scene format 1
 
-- Canonical schema/data-model types live under `client_authored`, `service_authored`, `assets`, and `properties`.
-- JSON-backed `prost::Message` compatibility shims live under `wire_compat::json_message` as an explicit transport boundary, not as part of the schema model itself.
-- Publish-time payload rewriting and contract downgrades belong in publish-boundary tools such as `publishing_tools`, not in the schema crate's core model modules.
+The version and object count precede the rows. Each row stores name, parent slot, content tag, payload, flags, X, Y, width and height. Omega compact binary encodes unsigned values and signed coordinates. Flag bit 0 indicates visibility and bit 1 selects screen coordinates. Tags 1–5 mean orthographic camera scale, sprite asset, label text, hotspot action and panel color respectively. Unknown tags, invalid flags, malformed sizes and trailing bytes fail decoding. Property pools, state machines and asset data travel separately.
 
-## Anonymous 2D Browse/Play v1 Contract
+## Migration boundary
 
-`experience_schema` now defines the canonical v1 anonymous browse/play response contracts used by:
-- `backend-data-center`
-- `backend-gateway`
-- `client`
+The [legacy crate](https://github.com/WorldBuilderEngine/experience_schema/tree/a226f68313648ce125f4e45e010199c7f5e8ace4) remains available for existing Cargo consumers. This is a breaking package change. The offline table does not read the old Prost/JSON envelope or implement hosted publisher metadata, proof annotations, API dispatch catalogs, cursor sets or 3D cameras. The player still builds its own scenes. An importer would need to supply the referenced tables.
 
-Rust module:
-- `experience_schema::shared::anonymous_browse_play_v1`
-
-Primary contract constant:
-- `ANONYMOUS_BROWSE_PLAY_V1` (`experience_schema.anonymous_browse_play.v1`)
-
-Detailed required-field tables and canonical JSON payloads:
-- In the wiki, `anonymous_browse_play_v1.md`
-- `examples/anonymous_browse_play_v1/`
-
-## Published Experience Contract Fixtures
-
-Canonical fixture package for publish-to-runtime conformance:
-- `fixtures/published_experience_contract/v1/fixture_manifest.json`
-- `fixtures/published_experience_contract/v1/publish_payload_template.json`
-- `fixtures/published_experience_contract/v1/client_authored_schema.json`
-
-The fixture manifest defines:
-- Contract version and schema version.
-- Payload conformance inputs consumed by `publishing_tools` and `backend-experience-publishing`.
-- Runtime dedicated-route smoke target consumed by `world_builder` CI gates.
-
-When contract-affecting schema behavior changes, update this fixture package in the same change.
-
-## Release Policy
-
-- Semver is used with pre-1.0 constraints (`0.x`).
-- Any schema shape or field removal that can break serialization compatibility requires a breaking version bump.
-- Every release should pass:
-  - `cargo test`
-  - `cargo package`
-
-## Publishing
-
-Dry run:
-
-```powershell
-cargo publish --dry-run
-```
-
-Publish to crates.io:
-
-```powershell
-cargo publish
-```
+The [published fixture](fixtures/published_experience_contract/v1) and [browse examples](examples/anonymous_browse_play_v1) retain their historical wire shapes. CI checks fixture consistency. The former Cargo publication, cross-service normalization and live route checks are retired. Run the Omega comparisons locally.
