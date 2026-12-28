@@ -45,33 +45,37 @@ machine decisions(
     }
 }
 
-machine owners(
+// Version one has one binding per object. Version two has at least one
+// set with multiple members. Require strict pair ordering in both.
+machine binding_version(
     bindings: @[Visibility],
     states: u32,
-    index: u64
-) -> bool8
+    index: u64,
+    version: u32
+) -> u32
     requires index <= bindings.length
     terminates by bindings.length - index
 {
     transition {
-        index == bindings.length -> true,
-        bindings[index].state == 0 || bindings[index].state > states || bindings[index].name == 0 -> false,
-        index > 0 && bindings[index - 1].name >= bindings[index].name -> false,
-        _ -> owners(bindings, states, index + 1)
+        index == bindings.length -> version,
+        bindings[index].state == 0 || bindings[index].state > states || bindings[index].name == 0 -> 0u32,
+        index == 0 || bindings[index - 1].name < bindings[index].name -> binding_version(bindings, states, index + 1, version),
+        bindings[index - 1].name == bindings[index].name && bindings[index - 1].state < bindings[index].state -> binding_version(bindings, states, index + 1, 2),
+        _ -> 0u32
     }
 }
 
-machine valid(
+machine format_version(
     states: u32,
     initial: u32,
     edges: @[|world|::Edge],
     bindings: @[Visibility]
-) -> bool8 {
-    initial > 0 && initial <= states && edges.length <= 4294967295u64 && bindings.length <= 4294967295u64 && decisions(edges, states, 0) && owners(
-        bindings,
-        states,
-        0
-    )
+) -> u32 {
+    let accepted: bool8 = initial > 0 && initial <= states && edges.length <= 4294967295u64 && bindings.length <= 4294967295u64 && decisions(edges, states, 0);
+    transition accepted {
+        true -> binding_version(bindings, states, 0, 1),
+        false -> 0u32
+    }
 }
 
 public machine encode(
@@ -82,10 +86,11 @@ public machine encode(
     bytes: @mutable [u8]
 ) -> u64 {
     mutable cursor: |words|::Cursor;
-    let accepted: bool8 = valid(states, initial, edges, bindings);
+    let version: u32 = format_version(states, initial, edges, bindings);
+    let accepted: bool8 = version != 0;
     match accepted {
         true -> {
-            |words|::put(bytes, @mutable cursor, 1);
+            |words|::put(bytes, @mutable cursor, version as u64);
             |words|::put(bytes, @mutable cursor, states as u64);
             |words|::put(bytes, @mutable cursor, initial as u64);
             |words|::put(bytes, @mutable cursor, edges.length);
@@ -202,12 +207,12 @@ public machine decode(
     let initial: u32 = |words|::get(bytes, @mutable cursor);
     let transitions: u64 = |words|::get(bytes, @mutable cursor) as u64;
     let count: u64 = |words|::get(bytes, @mutable cursor) as u64;
-    let accepted: bool8 = match version == 1 && !cursor.failed && transitions <= edges.length && count <= bindings.length {
+    let accepted: bool8 = match (version == 1 || version == 2) && !cursor.failed && transitions <= edges.length && count <= bindings.length {
         false -> false,
         true -> {
             read_edges(bytes, @mutable cursor, @mutable edges[0..transitions], 0);
             read_bindings(bytes, @mutable cursor, @mutable bindings[0..count], 0);
-            !cursor.failed && cursor.offset == bytes.length && valid(states, initial, @edges[0..transitions], @bindings[0..count])
+            !cursor.failed && cursor.offset == bytes.length && version == format_version(states, initial, @edges[0..transitions], @bindings[0..count])
         }
     };
     transition accepted {
@@ -223,7 +228,7 @@ public machine decode(
     }
 }
 
-// Each named object has at most one visibility owner. Missing handles,
+// Compatibility for hosts that store only one state per named object. Missing handles,
 // cameras and ambiguous names reject the whole binding table at boot.
 // The output is scratch until this returns true.
 public machine bind(
@@ -279,5 +284,115 @@ machine resolve(
         !valid -> false,
         index == bindings.length -> true,
         _ -> resolve(rows, bindings, states, index + 1)
+    }
+}
+
+// Spans borrow the decoded binding order. Empty means the author did not
+// restrict the object. Resolve a name only once, regardless of set size.
+public data StateSet [copy] {
+    first: u64;
+    end: u64;
+}
+
+public machine bind_sets(
+    rows: @[|world|::Object],
+    bindings: @[Visibility],
+    sets: @mutable [StateSet]
+) -> bool8 {
+    let version: u32 = binding_version(bindings, 4294967295u32, 0, 1);
+    rows.length == sets.length && version != 0 && reset_sets(sets, sets.length) && resolve_sets(rows, bindings, sets, 0)
+}
+
+machine reset_sets(
+    sets: @mutable [StateSet],
+    remaining: u64
+) -> bool8
+    requires remaining <= sets.length
+    terminates by remaining
+{
+    match remaining > 0 {
+        true -> {
+            sets[remaining - 1] = zero_value::<StateSet>();
+        },
+        false -> {}
+    };
+    transition remaining > 0 {
+        true -> reset_sets(sets, remaining - 1),
+        false -> true
+    }
+}
+
+machine after(
+    bindings: @[Visibility],
+    name: u32,
+    end: u64
+) -> u64
+    requires end <= bindings.length
+    terminates by bindings.length - end
+{
+    transition {
+        end == bindings.length || bindings[end].name != name -> end,
+        _ -> after(bindings, name, end + 1)
+    }
+}
+
+machine resolve_sets(
+    rows: @[|world|::Object],
+    bindings: @[Visibility],
+    sets: @mutable [StateSet],
+    first: u64
+) -> bool8
+    requires first <= bindings.length
+    terminates by bindings.length - first
+{
+    let end: u64 = match first < bindings.length {
+        false -> first,
+        true -> {
+            let name: u32 = bindings[first].name;
+            let slot: u64 = |world|::resolve(rows, name);
+            match slot > 0 && slot <= rows.length && slot <= sets.length && !(rows[slot - 1].content in |world|::Content::Camera) {
+                false -> first,
+                true -> {
+                    let next: u64 = after(bindings, name, first + 1);
+                    sets[slot - 1] = StateSet { first: first, end: next };
+                    next
+                }
+            }
+        }
+    };
+    transition {
+        first == bindings.length -> true,
+        end <= first || end > bindings.length -> false,
+        _ -> resolve_sets(rows, bindings, sets, end)
+    }
+}
+
+public machine active(
+    set: StateSet,
+    bindings: @[Visibility],
+    state: u32
+) -> bool8 {
+    transition {
+        set.end > bindings.length || set.first > set.end || state == 0 -> false,
+        set.first == set.end -> true,
+        _ -> member(bindings, state, set.first, set.end)
+    }
+}
+
+machine member(
+    bindings: @[Visibility],
+    state: u32,
+    first: u64,
+    end: u64
+) -> bool8
+    requires first <= end && end <= bindings.length
+    terminates by end - first
+{
+    let middle: u64 = first + (end - first) / 2;
+    transition {
+        middle >= end || middle < first -> false,
+        bindings[middle].state == state -> true,
+        bindings[middle].state < state -> member(bindings, state, middle + 1, end),
+        _ -> member(bindings, state, first, middle)
     }
 }
