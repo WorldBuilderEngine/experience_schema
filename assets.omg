@@ -1,0 +1,150 @@
+// A reference borrows its caller's UTF-8 input by byte range. A zero-length
+// bundle denotes the world's default bundle. No filesystem access occurs here.
+public data Span [copy] {
+    start: u64;
+    end: u64;
+}
+
+public data Reference [copy] {
+    bundle: Span;
+    path: Span;
+    valid: bool8;
+}
+
+machine space(
+    byte: u8
+) -> bool8 {
+    byte == 32u8 || (byte >= 9u8 && byte <= 13u8)
+}
+
+machine trim(
+    bytes: @[u8],
+    start: u64,
+    end: u64
+) -> Span
+    requires start <= end && end <= bytes.length
+    terminates by end - start
+{
+    let first: bool8 = start < end && space(bytes[start]);
+    let last: bool8 = start < end && space(bytes[end - 1u64]);
+    transition {
+        start < end && first -> trim(bytes, start + 1u64, end),
+        start < end && last -> trim(bytes, start, end - 1u64),
+        _ -> Span { start: start, end: end }
+    }
+}
+
+machine separator(
+    bytes: @[u8],
+    remaining: u64
+) -> u64
+    requires remaining <= bytes.length
+    terminates by remaining
+{
+    transition {
+        remaining == 0u64 -> bytes.length,
+        bytes[bytes.length - remaining] == 58u8 -> bytes.length - remaining,
+        _ -> separator(bytes, remaining - 1u64)
+    }
+}
+
+public machine parse(
+    bytes: @[u8]
+) -> Reference {
+    let split: u64 = separator(bytes, bytes.length);
+    let result: Reference = match split < bytes.length {
+        true -> {
+            let bundle: Span = trim(bytes, 0u64, split);
+            let path: Span = trim(bytes, split + 1u64, bytes.length);
+            Reference {
+                bundle: bundle,
+                path: path,
+                valid: bundle.end > bundle.start && path.end > path.start
+            }
+        },
+        false -> {
+            let path: Span = trim(bytes, 0u64, bytes.length);
+            Reference {
+                bundle: zero_value::<Span>(),
+                path: path,
+                valid: path.end > path.start
+            }
+        }
+    };
+    result
+}
+
+public data BundleKind [copy] {
+    case Packed;
+    case Unpacked;
+    case Generated;
+}
+public data LoadPolicy [copy] {
+    case Required;
+    case Streamed;
+}
+public data Bundle [copy] {
+    identifier: u32;
+    kind: BundleKind;
+    policy: LoadPolicy;
+}
+
+// Both identifiers refer to the caller's interned names. The byte range
+// points into a separate package buffer. Handles stay stable across updates.
+public data Entry [copy] {
+    bundle: u32;
+    path: u32;
+    data_range: Span;
+}
+
+public machine handle(
+    entries: @[Entry],
+    bundle: u32,
+    path: u32
+) -> u64 {
+    lookup(entries, bundle, path, entries.length)
+}
+
+machine lookup(
+    entries: @[Entry],
+    bundle: u32,
+    path: u32,
+    remaining: u64
+) -> u64
+    requires remaining <= entries.length
+    terminates by remaining
+{
+    transition {
+        remaining == 0u64 -> 0u64,
+        entries[remaining - 1u64].bundle == bundle && entries[remaining - 1u64].path == path -> remaining,
+        _ -> lookup(entries, bundle, path, remaining - 1u64)
+    }
+}
+
+public machine upsert(
+    entries: @mutable [Entry],
+    count: @mutable u64,
+    bytes: @[u8],
+    entry: Entry
+) -> u64 {
+    let used: u64 = $count;
+    let slot: u64 = match used <= entries.length && entry.path > 0u32 && entry.data_range.start <= entry.data_range.end && entry.data_range.end <= bytes.length {
+        false -> 0u64,
+        true -> {
+            let prior: u64 = handle(@entries[0u64..used], entry.bundle, entry.path);
+            match {
+                prior > 0u64 && prior <= used -> {
+                    entries[prior - 1u64] = entry;
+                    prior
+                },
+                used < entries.length -> {
+                    entries[used] = entry;
+                    $count = used + 1u64;
+                    used + 1u64
+                },
+                _ -> 0u64
+            }
+        }
+    };
+    slot
+}

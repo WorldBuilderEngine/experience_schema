@@ -1,0 +1,89 @@
+// The tag numbers are the original CompiledPropertyValueTypeSchema values.
+// Non-scalars carry a caller-owned pool offset and element count.
+public data Field [copy] {
+    identifier: u32;
+    value_type: u32;
+    word: u64;
+    length: u64;
+    capacity: u64;
+}
+
+public machine valid(
+    field: Field
+) -> bool8 {
+    let scalar: bool8 = field.length == 0u64 && field.capacity == 0u64;
+    let array: bool8 = field.length <= field.capacity && field.word <= 18446744073709551615u64 - field.capacity;
+    transition field.value_type {
+        0u32 -> scalar && field.word <= 1u64,
+        1u32 -> array,
+        2u32 -> array,
+        3u32 -> scalar,
+        4u32 -> array,
+        5u32 -> scalar,
+        6u32 -> array,
+        7u32 -> array,
+        8u32 -> array,
+        9u32 -> scalar,
+        10u32 -> scalar && field.word <= 255u64,
+        11u32 -> scalar && field.word <= 65535u64,
+        12u32 -> scalar && field.word <= 4294967295u64,
+        13u32 -> scalar && field.word <= 255u64,
+        14u32 -> scalar && field.word <= 65535u64,
+        15u32 -> scalar && field.word <= 4294967295u64,
+        16u32 -> scalar && field.word <= 4294967295u64,
+        _ -> false
+    }
+}
+
+// Stable, zero-based layout slot. A miss returns fields.length.
+public machine slot(
+    fields: @[Field],
+    identifier: u32
+) -> u64 {
+    find_field(fields, identifier, fields.length)
+}
+
+machine find_field(
+    fields: @[Field],
+    identifier: u32,
+    count: u64
+) -> u64
+    requires count <= fields.length
+    terminates by count
+{
+    transition {
+        count == 0u64 -> fields.length,
+        fields[count - 1u64].identifier == identifier -> count - 1u64,
+        _ -> find_field(fields, identifier, count - 1u64)
+    }
+}
+
+// Update a typed value in place or allocate the next free slot. Publish the
+// new count only after the write succeeds.
+public machine upsert(
+    fields: @mutable [Field],
+    count: @mutable u64,
+    field: Field
+) -> bool8 {
+    let used: u64 = $count;
+    let success: bool8 = match used <= fields.length && valid(field) {
+        false -> false,
+        true -> {
+            let index: u64 = slot(@fields[0u64..used], field.identifier);
+            match {
+                index >= fields.length -> false,
+                index == used -> {
+                    fields[index] = field;
+                    $count = index + 1u64;
+                    true
+                },
+                fields[index].value_type != field.value_type || fields[index].capacity != field.capacity -> false,
+                _ -> {
+                    fields[index] = field;
+                    true
+                }
+            }
+        }
+    };
+    success
+}

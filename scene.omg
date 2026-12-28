@@ -1,0 +1,232 @@
+// One offline scene frame. The output slices are scratch until the call
+// succeeds. Never publish a partially written table.
+use world.omg;
+use {omega}/language/core/wire/compact_binary.omg as binary;
+use {omega}/language/core/wire/wire.omg;
+
+data Cursor {
+    offset: u64;
+    failed: bool8;
+}
+
+machine advance(
+    cursor: @mutable Cursor,
+    result: |wire|::EncodeResult
+) {
+    transition result {
+        |wire|::EncodeResult::Exhausted -> exhausted(cursor),
+        |wire|::EncodeResult::Encoded { next } -> move_cursor(cursor, next)
+    }
+}
+
+machine exhausted(
+    cursor: @mutable Cursor
+) {
+    cursor.failed = true;
+}
+
+machine move_cursor(
+    cursor: @mutable Cursor,
+    next: u64
+) {
+    cursor.offset = next;
+}
+
+machine put(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    word: u64
+) {
+    let result: |wire|::EncodeResult = |binary|::write_unsigned(bytes, cursor.offset, word);
+    advance(cursor, result);
+}
+
+machine put_signed(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    word: i32
+) {
+    let result: |wire|::EncodeResult = |binary|::write_signed(bytes, cursor.offset, word as i64);
+    advance(cursor, result);
+}
+
+machine get(
+    bytes: @[u8],
+    cursor: @mutable Cursor
+) -> u32 {
+    let word: u32 = match |binary|::read_unsigned(bytes, cursor.offset) {
+        |wire|::UnsignedRead::Invalid -> {
+            cursor.failed = true;
+            0u32
+        },
+        |wire|::UnsignedRead::Read { value, next } -> {
+            cursor.offset = next;
+            match value <= 4294967295u64 {
+                true -> value as u32,
+                false -> {
+                    cursor.failed = true;
+                    0u32
+                }
+            }
+        }
+    };
+    word
+}
+
+machine get_signed(
+    bytes: @[u8],
+    cursor: @mutable Cursor
+) -> i32 {
+    let word: i32 = match |binary|::read_signed(bytes, cursor.offset) {
+        |wire|::SignedRead::Invalid -> {
+            cursor.failed = true;
+            0
+        },
+        |wire|::SignedRead::Read { value, next } -> {
+            cursor.offset = next;
+            match value >= -2147483648i64 && value <= 2147483647i64 {
+                true -> value as i32,
+                false -> {
+                    cursor.failed = true;
+                    0
+                }
+            }
+        }
+    };
+    word
+}
+
+machine write_object(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    entry: |world|::Object
+) {
+    put(bytes, cursor, entry.name as u64);
+    put(bytes, cursor, entry.parent as u64);
+    put(bytes, cursor, |world|::kind(entry.content) as u64);
+    put(bytes, cursor, |world|::payload(entry.content) as u64);
+    let visible: u64 = match entry.visible {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let flags: u64 = match entry.screen {
+        true -> visible + 2u64,
+        false -> visible
+    };
+    put(bytes, cursor, flags);
+    put_signed(bytes, cursor, entry.bounds.x);
+    put_signed(bytes, cursor, entry.bounds.y);
+    put_signed(bytes, cursor, entry.bounds.width);
+    put_signed(bytes, cursor, entry.bounds.height);
+}
+
+machine read_object(
+    bytes: @[u8],
+    cursor: @mutable Cursor
+) -> |world|::Object {
+    let name: u32 = get(bytes, cursor);
+    let parent: u32 = get(bytes, cursor);
+    let kind: u32 = get(bytes, cursor);
+    let value: u32 = get(bytes, cursor);
+    let flags: u32 = get(bytes, cursor);
+    let horizontal: i32 = get_signed(bytes, cursor);
+    let vertical: i32 = get_signed(bytes, cursor);
+    let width: i32 = get_signed(bytes, cursor);
+    let height: i32 = get_signed(bytes, cursor);
+    cursor.failed = cursor.failed || flags > 3u32;
+    |world|::Object {
+        name: name,
+        parent: parent,
+        content: |world|::content_from(kind, value),
+        visible: flags % 2u32 == 1u32,
+        screen: flags >= 2u32,
+        bounds: |world|::Bounds { x: horizontal, y: vertical, width: width, height: height }
+    }
+}
+
+machine write_rows(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    objects: @[|world|::Object],
+    remaining: u64
+)
+    requires remaining <= objects.length
+    terminates by remaining
+{
+    match remaining > 0u64 && !cursor.failed {
+        true -> {
+            write_object(bytes, cursor, objects[objects.length - remaining]);
+        },
+        false -> {}
+    };
+    transition {
+        remaining == 0u64 || cursor.failed -> {},
+        _ -> write_rows(bytes, cursor, objects, remaining - 1u64)
+    }
+}
+
+machine read_rows(
+    bytes: @[u8],
+    cursor: @mutable Cursor,
+    objects: @mutable [|world|::Object],
+    remaining: u64
+)
+    requires remaining <= objects.length
+    terminates by remaining
+{
+    match remaining > 0u64 && !cursor.failed {
+        true -> {
+            objects[objects.length - remaining] = read_object(bytes, cursor);
+        },
+        false -> {}
+    };
+    transition {
+        remaining == 0u64 || cursor.failed -> {},
+        _ -> read_rows(bytes, cursor, objects, remaining - 1u64)
+    }
+}
+
+public machine encode(
+    objects: @[|world|::Object],
+    bytes: @mutable [u8]
+) -> u64 {
+    mutable cursor: Cursor = zero_value::<Cursor>();
+    let accepted: bool8 = objects.length <= 4294967295u64 && |world|::valid_table(objects);
+    match accepted {
+        true -> {
+            put(bytes, @mutable cursor, 1u64);
+            put(bytes, @mutable cursor, objects.length);
+            write_rows(bytes, @mutable cursor, objects, objects.length);
+        },
+        false -> {}
+    };
+    transition accepted && !cursor.failed {
+        true -> cursor.offset,
+        false -> 0u64
+    }
+}
+
+public data Decoded {
+    case Invalid;
+    case Ready(count: u64);
+}
+
+public machine decode(
+    bytes: @[u8],
+    objects: @mutable [|world|::Object]
+) -> Decoded {
+    mutable cursor: Cursor = zero_value::<Cursor>();
+    let version: u32 = get(bytes, @mutable cursor);
+    let count: u64 = get(bytes, @mutable cursor) as u64;
+    let accepted: bool8 = match version == 1u32 && !cursor.failed && count <= objects.length {
+        true -> {
+            read_rows(bytes, @mutable cursor, @mutable objects[0u64..count], count);
+            !cursor.failed && cursor.offset == bytes.length && |world|::valid_table(@objects[0u64..count])
+        },
+        false -> false
+    };
+    transition accepted {
+        true -> Decoded::Ready { count: count },
+        false -> Decoded::Invalid
+    }
+}

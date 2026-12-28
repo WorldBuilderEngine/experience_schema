@@ -1,0 +1,146 @@
+use assets.omg;
+use scene.omg;
+use world.omg;
+use properties.omg;
+
+public trait Tests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+public machine default_layout()
+    satisfies Tests::run
+    crashes? Trap
+{
+    mutable fields: [|properties|::Field; 2] = zero_value::<[|properties|::Field; 2]>();
+    mutable count: u64 = 0u64;
+    mutable value: |properties|::Field = |properties|::Field {
+        identifier: 12u32,
+        value_type: 10u32,
+        word: 255u64,
+        length: 0u64,
+        capacity: 0u64
+    };
+    check(|properties|::upsert(@mutable fields[..], @mutable count, value));
+    value.word = 256u64;
+    check(!|properties|::upsert(@mutable fields[..], @mutable count, value));
+    value.word = 10u64;
+    check(|properties|::upsert(@mutable fields[..], @mutable count, value));
+    check(count == 1u64 && fields[0].word == 10u64);
+    value.identifier = 1u32;
+    value.value_type = 2u32;
+    value.length = 4u64;
+    value.capacity = 4u64;
+    check(|properties|::upsert(@mutable fields[..], @mutable count, value));
+    value.length = 5u64;
+    check(!|properties|::upsert(@mutable fields[..], @mutable count, value));
+    check(count == 2u64 && |properties|::slot(@fields[..], 1u32) == 1u64);
+}
+
+public machine boot()
+    satisfies Tests::run
+    crashes? Trap
+{
+    mutable objects: [|world|::Object; 2] = zero_value::<[|world|::Object; 2]>();
+    objects[0].name = 7u32;
+    objects[0].content = |world|::Content::Camera { pixels_per_unit: 96u32 };
+    objects[1].content = |world|::Content::Sprite { asset: 2u32 };
+    objects[1].bounds = |world|::Bounds { x: -500, y: 200, width: 1000, height: 1000 };
+    objects[1].name = 9u32;
+    check(|world|::resolve(@objects[..], 9u32) == 2u64 && |world|::valid_table(@objects[..]));
+    objects[1].name = 7u32;
+    check(|world|::resolve(@objects[..], 7u32) == 0u64 && !|world|::valid_table(@objects[..]));
+    objects[1].name = 0u32;
+    objects[1].parent = 2u32;
+    check(!|world|::valid_table(@objects[..]));
+}
+
+machine read(
+    bytes: @[u8],
+    objects: @mutable [|world|::Object]
+) -> bool8 {
+    let result: |scene|::Decoded = |scene|::decode(bytes, objects);
+    transition result {
+        |scene|::Decoded::Invalid -> false,
+        |scene|::Decoded::Ready { count } -> count == 1u64
+    }
+}
+
+public machine scene_wire()
+    satisfies Tests::run
+    crashes? Trap
+{
+    mutable source: [|world|::Object; 1] = zero_value::<[|world|::Object; 1]>();
+    mutable target: [|world|::Object; 2] = zero_value::<[|world|::Object; 2]>();
+    mutable packet: [u8; 128] = zero_value::<[u8; 128]>();
+    source[0].content = |world|::Content::Hotspot { action: 44u32 };
+    source[0].visible = true;
+    source[0].screen = true;
+    source[0].name = 7u32;
+    source[0].bounds = |world|::Bounds { x: -1, y: 2, width: 3, height: 4 };
+    check(|scene|::encode(@source[..], @mutable packet[0u64..9u64]) == 0u64);
+    check(|scene|::encode(@source[..], @mutable packet[..]) == 11u64);
+    check(packet[0] == 1u8 && packet[1] == 1u8 && packet[2] == 7u8 && packet[6] == 3u8);
+    check(read(@packet[0u64..11u64], @mutable target [..]));
+    check(target [0].bounds.x == -1 && target [0].bounds.height == 4 && target [0].visible && target [0].screen && |world|::payload(target [0].content) == 44u32);
+    check(!read(@packet[0u64..10u64], @mutable target [..]));
+    check(!read(@packet[0u64..12u64], @mutable target [..]));
+    packet[6] = 4u8;
+    check(!read(@packet[0u64..11u64], @mutable target [..]));
+    packet[6] = 3u8;
+    packet[4] = 99u8;
+    check(!read(@packet[0u64..11u64], @mutable target [..]));
+}
+
+public machine dispatch()
+    satisfies Tests::run
+    crashes? Trap
+{
+    let graph: |world|::StateMachine = |world|::StateMachine {
+        owner: 0u32,
+        initial_state: 1u32,
+        first_edge: 0u64,
+        edge_count: 2u64
+    };
+    mutable edges: [|world|::Edge; 2] = zero_value::<[|world|::Edge; 2]>();
+    edges[0] = |world|::Edge { state: 1u32, event: 7u32, destination: 2u32 };
+    edges[1] = |world|::Edge { state: 2u32, event: 8u32, destination: 1u32 };
+    check(|world|::dispatch(graph, @edges[..], 1u32, 7u32) == 2u32);
+    check(|world|::dispatch(graph, @edges[..], 2u32, 8u32) == 1u32);
+    check(|world|::dispatch(graph, @edges[..], 2u32, 7u32) == 2u32);
+    check(|world|::dispatch(graph, @edges[0u64..1u64], 2u32, 8u32) == 0u32);
+}
+
+public machine asset_ranges()
+    satisfies Tests::run
+    crashes? Trap
+{
+    let bytes: [u8; 8] = [32u8, 65u8, 32u8, 58u8, 32u8, 66u8, 67u8, 32u8];
+    let reference: |assets|::Reference = |assets|::parse(@bytes[..]);
+    check(reference.valid && reference.bundle.start == 1u64 && reference.bundle.end == 2u64 && reference.path.start == 5u64 && reference.path.end == 7u64);
+    check(!|assets|::parse(@bytes[0u64..5u64]).valid);
+    check(!|assets|::parse(@bytes[2u64..8u64]).valid);
+    check(|assets|::parse(@bytes[4u64..8u64]).valid);
+    mutable entries: [|assets|::Entry; 1] = zero_value::<[|assets|::Entry; 1]>();
+    mutable count: u64 = 0u64;
+    mutable item: |assets|::Entry = |assets|::Entry { bundle: 5u32, path: 7u32, data_range: reference.path };
+    check(|assets|::upsert(@mutable entries[..], @mutable count, @bytes[..], item) == 1u64);
+    item.data_range.end = 8u64;
+    check(|assets|::upsert(@mutable entries[..], @mutable count, @bytes[..], item) == 1u64);
+    item.data_range.end = 9u64;
+    check(|assets|::upsert(@mutable entries[..], @mutable count, @bytes[..], item) == 0u64);
+    check(count == 1u64 && entries[0].data_range.end == 8u64 && |assets|::handle(@entries[..], 5u32, 7u32) == 1u64);
+}

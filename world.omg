@@ -1,0 +1,188 @@
+// Name and resource IDs are interned by the caller. Parent slots are one-based,
+// just like WorldBuilder's live node handles. Zero names the root.
+public data Bounds [copy] {
+    x: i32;
+    y: i32;
+    width: i32;
+    height: i32;
+}
+
+public data Object [copy] {
+    name: u32;
+    parent: u32;
+    bounds: Bounds;
+    visible: bool8;
+    screen: bool8;
+    content: Content;
+}
+
+public data Content [copy] {
+    case Empty;
+    case Camera(pixels_per_unit: u32);
+    case Sprite(asset: u32);
+    case Label(text: u32);
+    case Hotspot(action: u32);
+    case Panel(color: u32);
+}
+
+public machine kind(
+    content: Content
+) -> u32 {
+    transition content {
+        Content::Empty -> 0u32,
+        Content::Camera { pixels_per_unit } -> 1u32,
+        Content::Sprite { asset } -> 2u32,
+        Content::Label { text } -> 3u32,
+        Content::Hotspot { action } -> 4u32,
+        Content::Panel { color } -> 5u32
+    }
+}
+
+public machine payload(
+    content: Content
+) -> u32 {
+    transition content {
+        Content::Empty -> 0u32,
+        Content::Camera { pixels_per_unit } -> pixels_per_unit,
+        Content::Sprite { asset } -> asset,
+        Content::Label { text } -> text,
+        Content::Hotspot { action } -> action,
+        Content::Panel { color } -> color
+    }
+}
+
+public machine content_from(
+    kind_id: u32,
+    value: u32
+) -> Content {
+    transition kind_id {
+        1u32 -> Content::Camera { pixels_per_unit: value },
+        2u32 -> Content::Sprite { asset: value },
+        3u32 -> Content::Label { text: value },
+        4u32 -> Content::Hotspot { action: value },
+        5u32 -> Content::Panel { color: value },
+        _ -> Content::Empty
+    }
+}
+
+public machine valid(
+    entry: Object
+) -> bool8 {
+    let shape: bool8 = entry.bounds.width > 0 && entry.bounds.height > 0;
+    transition entry.content {
+        Content::Empty -> false,
+        Content::Camera { pixels_per_unit } -> !entry.screen && pixels_per_unit > 0u32 && pixels_per_unit <= 2147483647u32,
+        Content::Sprite { asset } -> shape && asset != 0u32,
+        Content::Label { text } -> shape && text != 0u32,
+        Content::Hotspot { action } -> shape && action != 0u32,
+        Content::Panel { color } -> shape
+    }
+}
+
+// Resolve names at boot. A duplicate handle cannot silently retarget a binding.
+public machine resolve(
+    objects: @[Object],
+    name: u32
+) -> u64 {
+    transition name == 0u32 {
+        true -> 0u64,
+        false -> lookup(objects, name, objects.length, 0u64)
+    }
+}
+
+machine lookup(
+    objects: @[Object],
+    name: u32,
+    remaining: u64,
+    found: u64
+) -> u64
+    requires remaining <= objects.length
+    terminates by remaining
+{
+    transition {
+        remaining == 0u64 -> found,
+        objects[remaining - 1u64].name != name -> lookup(objects, name, remaining - 1u64, found),
+        found != 0u64 -> 0u64,
+        _ -> lookup(objects, name, remaining - 1u64, remaining)
+    }
+}
+
+public machine valid_table(
+    objects: @[Object]
+) -> bool8 {
+    validate(objects, objects.length)
+}
+
+machine validate(
+    objects: @[Object],
+    count: u64
+) -> bool8
+    requires count <= objects.length
+    terminates by count
+{
+    let passed: bool8 = count == 0u64 || valid_row(objects, count);
+    transition {
+        count == 0u64 -> true,
+        !passed -> false,
+        _ -> validate(objects, count - 1u64)
+    }
+}
+
+machine valid_row(
+    objects: @[Object],
+    count: u64
+) -> bool8
+    requires count > 0u64 && count <= objects.length
+{
+    let entry: Object = objects[count - 1u64];
+    let accepted: bool8 = valid(entry) && (entry.name == 0u32 || resolve(objects, entry.name) == count);
+    let parent: u64 = entry.parent as u64;
+    transition {
+        !accepted || parent >= count -> false,
+        parent > 0u64 && parent <= objects.length -> objects[parent - 1u64].screen == entry.screen,
+        _ -> true
+    }
+}
+
+public data Edge [copy] {
+    state: u32;
+    event: u32;
+    destination: u32;
+}
+
+public data StateMachine [copy] {
+    owner: u32;
+    initial_state: u32;
+    first_edge: u64;
+    edge_count: u64;
+}
+
+// Edges retain declaration order. An unhandled event leaves the state intact.
+public machine dispatch(
+    graph: StateMachine,
+    edges: @[Edge],
+    state: u32,
+    event: u32
+) -> u32 {
+    transition graph.first_edge <= edges.length && graph.edge_count <= edges.length - graph.first_edge {
+        true -> step(edges, graph.first_edge, graph.edge_count, state, event),
+        false -> 0u32
+    }
+}
+
+machine step(
+    edges: @[Edge],
+    index: u64,
+    remaining: u64,
+    state: u32,
+    event: u32
+) -> u32
+    terminates by remaining
+{
+    transition {
+        remaining == 0u64 -> state,
+        index >= edges.length -> 0u32,
+        edges[index].state == state && edges[index].event == event -> edges[index].destination,
+        _ -> step(edges, index + 1u64, remaining - 1u64, state, event)
+    }
+}
