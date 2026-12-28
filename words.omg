@@ -1,0 +1,94 @@
+use {omega}/language/core/wire/compact_binary.omg as binary;
+use {omega}/language/core/wire/wire.omg;
+
+public data Cursor {
+    offset: u64;
+    failed: bool8;
+}
+
+machine advance(
+    cursor: @mutable Cursor,
+    result: |wire|::EncodeResult
+) {
+    transition result {
+        |wire|::EncodeResult::Exhausted -> exhausted(cursor),
+        |wire|::EncodeResult::Encoded { next } -> move_cursor(cursor, next)
+    }
+}
+
+machine exhausted(
+    cursor: @mutable Cursor
+) {
+    cursor.failed = true;
+}
+
+machine move_cursor(
+    cursor: @mutable Cursor,
+    next: u64
+) {
+    cursor.offset = next;
+}
+
+public machine put(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    word: u64
+) {
+    let result: |wire|::EncodeResult = |binary|::write_unsigned(bytes, cursor.offset, word);
+    advance(cursor, result);
+}
+
+public machine put_signed(
+    bytes: @mutable [u8],
+    cursor: @mutable Cursor,
+    word: i32
+) {
+    let result: |wire|::EncodeResult = |binary|::write_signed(bytes, cursor.offset, word as i64);
+    advance(cursor, result);
+}
+
+public machine get(
+    bytes: @[u8],
+    cursor: @mutable Cursor
+) -> u32 {
+    let word: u32 = match |binary|::read_unsigned(bytes, cursor.offset) {
+        |wire|::UnsignedRead::Invalid -> {
+            cursor.failed = true;
+            0u32
+        },
+        |wire|::UnsignedRead::Read { value, next } -> {
+            cursor.offset = next;
+            match value <= 4294967295u64 {
+                true -> value as u32,
+                false -> {
+                    cursor.failed = true;
+                    0u32
+                }
+            }
+        }
+    };
+    word
+}
+
+public machine get_signed(
+    bytes: @[u8],
+    cursor: @mutable Cursor
+) -> i32 {
+    let word: i32 = match |binary|::read_signed(bytes, cursor.offset) {
+        |wire|::SignedRead::Invalid -> {
+            cursor.failed = true;
+            0
+        },
+        |wire|::SignedRead::Read { value, next } -> {
+            cursor.offset = next;
+            match value >= -2147483648i64 && value <= 2147483647i64 {
+                true -> value as i32,
+                false -> {
+                    cursor.failed = true;
+                    0
+                }
+            }
+        }
+    };
+    word
+}

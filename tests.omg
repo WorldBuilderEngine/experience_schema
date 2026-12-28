@@ -1,3 +1,5 @@
+use {omega}/language/core/collections/slice.omg as slices;
+use behavior.omg;
 use assets.omg;
 use scene.omg;
 use world.omg;
@@ -143,4 +145,68 @@ public machine asset_ranges()
     item.data_range.end = 9u64;
     check(|assets|::upsert(@mutable entries[..], @mutable count, @bytes[..], item) == 0u64);
     check(count == 1u64 && entries[0].data_range.end == 8u64 && |assets|::handle(@entries[..], 5u32, 7u32) == 1u64);
+}
+
+public machine toggle_behavior()
+    satisfies Tests::run
+    crashes? Trap
+{
+    mutable edges: [|world|::Edge; 2] = [
+        |world|::Edge { state: 1, event: 7, destination: 2 },
+        |world|::Edge { state: 2, event: 7, destination: 1 }
+    ];
+    mutable bindings: [|behavior|::Visibility; 1] = [|behavior|::Visibility { name: 92, state: 2 }];
+    mutable bytes: [u8; 14];
+    check(|behavior|::encode(2, 1, @edges[..], @bindings[..], @mutable bytes[..]) == 13);
+    check(|behavior|::encode(2, 1, @edges[..], @bindings[..], @mutable bytes[0..12]) == 0);
+    let expected: [u8; 13] = [1, 2, 1, 2, 1, 1, 7, 2, 2, 7, 1, 92, 2];
+    check(|slices|::bytes_equal(@bytes[0..13], @expected[..]));
+    mutable read: [|world|::Edge; 2];
+    mutable targets: [|behavior|::Visibility; 1];
+    let result: |behavior|::Decoded = |behavior|::decode(@expected[..], @mutable read[..], @mutable targets[..]);
+    let ok: bool8 = match result {
+        |behavior|::Decoded::Ready { program } -> program.states == 2 && program.initial == 1 && program.transitions == 2 && program.bindings == 1,
+        |behavior|::Decoded::Invalid -> false
+    };
+    check(ok && targets[0].name == 92 && targets[0].state == 2);
+    let graph: |world|::StateMachine = |world|::StateMachine { owner: 0, initial_state: 1, first_edge: 0, edge_count: 2 };
+    check(|world|::dispatch(graph, @read[..], 1, 7) == 2 && |world|::dispatch(graph, @read[..], 2, 7) == 1 && |world|::dispatch(graph, @read[..], 2, 9) == 2);
+    check(|behavior|::decode(@expected[..], @mutable read[0..1], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    check(|behavior|::decode(@expected[0..12], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    check(|behavior|::decode(@bytes[..], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    bytes[7] = 3;
+    check(|behavior|::decode(@bytes[0..13], @mutable read[..], @mutable targets[..]) in |behavior|::Decoded::Invalid);
+    edges[1].state = 1;
+    check(|behavior|::encode(2, 1, @edges[..], @bindings[..], @mutable bytes[..]) == 0);
+    bindings[0].state = 3;
+    check(|behavior|::encode(2, 1, @edges[0..1], @bindings[..], @mutable bytes[..]) == 0);
+}
+
+public machine visibility_names()
+    satisfies Tests::run
+    crashes? Trap
+{
+    mutable rows: [|world|::Object; 2];
+    rows[0] = |world|::Object {
+        name: 5,
+        parent: 0,
+        bounds: |world|::Bounds { x: 0, y: 0, width: 1, height: 1 },
+        visible: true,
+        screen: false,
+        content: |world|::Content::Camera { pixels_per_unit: 96 }
+    };
+    rows[1] = rows[0];
+    rows[1].name = 15;
+    rows[1].content = |world|::Content::Panel { color: 123 };
+    mutable bindings: [|behavior|::Visibility; 1] = [|behavior|::Visibility { name: 15, state: 2 }];
+    mutable states: [u32; 2] = [9, 9];
+    check(|behavior|::bind(@rows[..], @bindings[..], @mutable states[..]));
+    check(states[0] == 0 && states[1] == 2);
+    bindings[0].name = 5;
+    check(!|behavior|::bind(@rows[..], @bindings[..], @mutable states[..]));
+    bindings[0].name = 16;
+    check(!|behavior|::bind(@rows[..], @bindings[..], @mutable states[..]));
+    rows[0].name = 15;
+    bindings[0].name = 15;
+    check(!|behavior|::bind(@rows[..], @bindings[..], @mutable states[..]));
 }
