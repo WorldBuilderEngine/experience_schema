@@ -1,0 +1,283 @@
+// Static, deterministic event dispatch. State and event IDs start at one.
+// The host resolves named visibility targets against its decoded scene.
+use words.omg;
+use world.omg;
+
+public data Visibility [copy] {
+    name: u32;
+    state: u32;
+}
+
+public data Program [copy] {
+    states: u32;
+    initial: u32;
+    transitions: u64;
+    bindings: u64;
+}
+
+public data Decoded [copy] {
+    case Invalid;
+    case Ready(program: Program);
+}
+
+// Strict order makes duplicate decisions and duplicate owners impossible
+// and lets a reader check the table in one pass without allocating.
+machine decisions(
+    edges: @[|world|::Edge],
+    states: u32,
+    index: u64
+) -> bool8
+    requires index <= edges.length
+    terminates by edges.length - index
+{
+    let accepted: bool8 = match index < edges.length {
+        false -> true,
+        true -> {
+            let edge: |world|::Edge = edges[index];
+            let ordered: bool8 = index == 0 || edges[index - 1].state < edge.state || (edges[index - 1].state == edge.state && edges[index - 1].event < edge.event);
+            ordered && edge.state > 0 && edge.state <= states && edge.event > 0 && edge.destination > 0 && edge.destination <= states
+        }
+    };
+    transition {
+        !accepted -> false,
+        index == edges.length -> true,
+        _ -> decisions(edges, states, index + 1)
+    }
+}
+
+machine owners(
+    bindings: @[Visibility],
+    states: u32,
+    index: u64
+) -> bool8
+    requires index <= bindings.length
+    terminates by bindings.length - index
+{
+    transition {
+        index == bindings.length -> true,
+        bindings[index].state == 0 || bindings[index].state > states || bindings[index].name == 0 -> false,
+        index > 0 && bindings[index - 1].name >= bindings[index].name -> false,
+        _ -> owners(bindings, states, index + 1)
+    }
+}
+
+machine valid(
+    states: u32,
+    initial: u32,
+    edges: @[|world|::Edge],
+    bindings: @[Visibility]
+) -> bool8 {
+    initial > 0 && initial <= states && edges.length <= 4294967295u64 && bindings.length <= 4294967295u64 && decisions(edges, states, 0) && owners(
+        bindings,
+        states,
+        0
+    )
+}
+
+public machine encode(
+    states: u32,
+    initial: u32,
+    edges: @[|world|::Edge],
+    bindings: @[Visibility],
+    bytes: @mutable [u8]
+) -> u64 {
+    mutable cursor: |words|::Cursor;
+    let accepted: bool8 = valid(states, initial, edges, bindings);
+    match accepted {
+        true -> {
+            |words|::put(bytes, @mutable cursor, 1);
+            |words|::put(bytes, @mutable cursor, states as u64);
+            |words|::put(bytes, @mutable cursor, initial as u64);
+            |words|::put(bytes, @mutable cursor, edges.length);
+            |words|::put(bytes, @mutable cursor, bindings.length);
+            write_edges(bytes, @mutable cursor, edges, 0);
+            write_bindings(bytes, @mutable cursor, bindings, 0);
+        },
+        false -> {}
+    };
+    transition accepted && !cursor.failed {
+        true -> cursor.offset,
+        false -> 0u64
+    }
+}
+
+machine write_edges(
+    bytes: @mutable [u8],
+    cursor: @mutable |words|::Cursor,
+    edges: @[|world|::Edge],
+    index: u64
+)
+    requires index <= edges.length
+    terminates by edges.length - index
+{
+    match index < edges.length && !cursor.failed {
+        true -> {
+            |words|::put(bytes, cursor, edges[index].state as u64);
+            |words|::put(bytes, cursor, edges[index].event as u64);
+            |words|::put(bytes, cursor, edges[index].destination as u64);
+        },
+        false -> {}
+    };
+    transition index < edges.length && !cursor.failed {
+        true -> write_edges(bytes, cursor, edges, index + 1),
+        false -> {}
+    }
+}
+
+machine write_bindings(
+    bytes: @mutable [u8],
+    cursor: @mutable |words|::Cursor,
+    bindings: @[Visibility],
+    index: u64
+)
+    requires index <= bindings.length
+    terminates by bindings.length - index
+{
+    match index < bindings.length && !cursor.failed {
+        true -> {
+            |words|::put(bytes, cursor, bindings[index].name as u64);
+            |words|::put(bytes, cursor, bindings[index].state as u64);
+        },
+        false -> {}
+    };
+    transition index < bindings.length && !cursor.failed {
+        true -> write_bindings(bytes, cursor, bindings, index + 1),
+        false -> {}
+    }
+}
+
+machine read_edges(
+    bytes: @[u8],
+    cursor: @mutable |words|::Cursor,
+    edges: @mutable [|world|::Edge],
+    index: u64
+)
+    requires index <= edges.length
+    terminates by edges.length - index
+{
+    match index < edges.length && !cursor.failed {
+        true -> {
+            edges[index].state = |words|::get(bytes, cursor);
+            edges[index].event = |words|::get(bytes, cursor);
+            edges[index].destination = |words|::get(bytes, cursor);
+        },
+        false -> {}
+    };
+    transition index < edges.length && !cursor.failed {
+        true -> read_edges(bytes, cursor, edges, index + 1),
+        false -> {}
+    }
+}
+
+machine read_bindings(
+    bytes: @[u8],
+    cursor: @mutable |words|::Cursor,
+    bindings: @mutable [Visibility],
+    index: u64
+)
+    requires index <= bindings.length
+    terminates by bindings.length - index
+{
+    match index < bindings.length && !cursor.failed {
+        true -> {
+            bindings[index].name = |words|::get(bytes, cursor);
+            bindings[index].state = |words|::get(bytes, cursor);
+        },
+        false -> {}
+    };
+    transition index < bindings.length && !cursor.failed {
+        true -> read_bindings(bytes, cursor, bindings, index + 1),
+        false -> {}
+    }
+}
+
+public machine decode(
+    bytes: @[u8],
+    edges: @mutable [|world|::Edge],
+    bindings: @mutable [Visibility]
+) -> Decoded {
+    mutable cursor: |words|::Cursor;
+    let version: u32 = |words|::get(bytes, @mutable cursor);
+    let states: u32 = |words|::get(bytes, @mutable cursor);
+    let initial: u32 = |words|::get(bytes, @mutable cursor);
+    let transitions: u64 = |words|::get(bytes, @mutable cursor) as u64;
+    let count: u64 = |words|::get(bytes, @mutable cursor) as u64;
+    let accepted: bool8 = match version == 1 && !cursor.failed && transitions <= edges.length && count <= bindings.length {
+        false -> false,
+        true -> {
+            read_edges(bytes, @mutable cursor, @mutable edges[0..transitions], 0);
+            read_bindings(bytes, @mutable cursor, @mutable bindings[0..count], 0);
+            !cursor.failed && cursor.offset == bytes.length && valid(states, initial, @edges[0..transitions], @bindings[0..count])
+        }
+    };
+    transition accepted {
+        false -> Decoded::Invalid,
+        true -> Decoded::Ready {
+                program: Program {
+                    states: states,
+                    initial: initial,
+                    transitions: transitions,
+                    bindings: count
+                }
+            }
+    }
+}
+
+// Each named object has at most one visibility owner. Missing handles,
+// cameras and ambiguous names reject the whole binding table at boot.
+// The output is scratch until this returns true.
+public machine bind(
+    rows: @[|world|::Object],
+    bindings: @[Visibility],
+    states: @mutable [u32]
+) -> bool8 {
+    rows.length == states.length && clear(states, states.length) && resolve(rows, bindings, states, 0)
+}
+
+machine clear(
+    states: @mutable [u32],
+    count: u64
+) -> bool8
+    requires count <= states.length
+    terminates by count
+{
+    match count > 0 {
+        true -> {
+            states[count - 1] = 0;
+        },
+        false -> {}
+    };
+    transition count > 0 {
+        true -> clear(states, count - 1),
+        false -> true
+    }
+}
+
+machine resolve(
+    rows: @[|world|::Object],
+    bindings: @[Visibility],
+    states: @mutable [u32],
+    index: u64
+) -> bool8
+    requires index <= bindings.length
+    terminates by bindings.length - index
+{
+    let valid: bool8 = match index < bindings.length {
+        false -> true,
+        true -> {
+            let slot: u64 = |world|::resolve(rows, bindings[index].name);
+            match slot > 0 && slot <= rows.length && slot <= states.length && states[slot - 1] == 0 && bindings[index].state > 0 && !(rows[slot - 1].content in |world|::Content::Camera) {
+                true -> {
+                    states[slot - 1] = bindings[index].state;
+                    true
+                },
+                false -> false
+            }
+        }
+    };
+    transition {
+        !valid -> false,
+        index == bindings.length -> true,
+        _ -> resolve(rows, bindings, states, index + 1)
+    }
+}

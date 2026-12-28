@@ -13,8 +13,16 @@ Run the five comparison tests with `omega build --compare-tests build.omg`. The 
 
 The version and object count precede the rows. Each row stores name, parent slot, content tag, payload, flags, X, Y, width and height. Omega compact binary encodes unsigned values and signed coordinates. Flag bit 0 indicates visibility and bit 1 selects screen coordinates. Tags 1–5 mean orthographic camera scale, sprite asset, label text, hotspot action and panel color respectively. Unknown tags, invalid flags, malformed sizes and trailing bytes fail decoding. Property pools, state machines and asset data travel separately.
 
+## Interaction table
+
+[Behavior](behavior.omg) encodes a single deterministic machine in a separate compact binary frame. A publication may store the frame as a normal verified asset and give its one-based asset number in `behavior` metadata. Existing scene bytes stay unchanged.
+
+The five unsigned header words are version 1, state count, initial state, edge count and visibility binding count. Each edge stores source state, event and destination state in strict (source, event) order. Each binding stores object name and the state in which it is visible, in ascending name order. Names and events are positive. States run from 1 through the declared state count.
+
+Use `decode` with scratch slices and pass only the two populated prefixes to the runtime. Resolve visibility using `bind` once at boot. Missing or ambiguous names, duplicate owners and attempts to switch cameras through visibility fail. The event source is the host. `world.dispatch` leaves the current state unchanged on unhandled events.
+
 ## Migration boundary
 
-The [legacy crate](https://github.com/WorldBuilderEngine/experience_schema/tree/a226f68313648ce125f4e45e010199c7f5e8ace4) remains available for existing Cargo consumers. This is a breaking package change. The offline table does not read the old Prost/JSON envelope or implement hosted publisher metadata, proof annotations, API dispatch catalogs, cursor sets or 3D cameras. The player still builds its own scenes. An importer would need to supply the referenced tables.
+The [legacy crate](https://github.com/WorldBuilderEngine/experience_schema/tree/a226f68313648ce125f4e45e010199c7f5e8ace4) remains available for existing Cargo consumers. This is a breaking package change. The offline table does not read the old Prost/JSON envelope or implement hosted publisher metadata, proof annotations, API dispatch catalogs, cursor sets or 3D cameras. The player can read scenes from verified offline publications. The host supplies referenced asset and text tables.
 
 The [published fixture](fixtures/published_experience_contract/v1) and [browse examples](examples/anonymous_browse_play_v1) retain their historical wire shapes. CI checks fixture consistency. The former Cargo publication, cross-service normalization and live route checks are retired. Run the Omega comparisons locally.
